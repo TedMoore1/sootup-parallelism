@@ -90,11 +90,13 @@ public class JavaView extends AbstractView {
   /** Resolves all classes that are part of the view and stores them in the cache. */
   @Override
   @NonNull
-  public synchronized Stream<JavaSootClass> getClasses() {
+  public Stream<JavaSootClass> getClasses() {
     if (isFullyResolved && cache instanceof FullCache) {
       return cache.getClasses().map(clazz -> (JavaSootClass) clazz);
     }
-    List<JavaSootClass> resolvedClasses =
+
+    // long a = System.nanoTime();
+    List<JavaSootClassSource> srcs =
         inputLocations.stream()
             .flatMap(
                 location -> {
@@ -102,9 +104,13 @@ public class JavaView extends AbstractView {
                     return sources.toList().stream();
                   }
                 })
-            .map(sootClassSource -> (JavaSootClassSource) sootClassSource)
-            .map(this::buildClassFrom)
+            .map(s -> (JavaSootClassSource) s)
             .toList();
+    // long b = System.nanoTime();
+    List<JavaSootClass> resolvedClasses = srcs.stream().map(this::buildClassFrom).toList();
+    // long c = System.nanoTime();
+    // System.err.printf(
+    //    "getClasses: list+parse %.1f ms, build %.1f ms%n", (b - a) / 1e6, (c - b) / 1e6);
 
     isFullyResolved = true;
     return resolvedClasses.stream();
@@ -113,7 +119,7 @@ public class JavaView extends AbstractView {
   /** Resolves the class matching the provided {@link ClassType ClassType}. */
   @Override
   @NonNull
-  public synchronized Optional<JavaSootClass> getClass(@NonNull ClassType type) {
+  public Optional<JavaSootClass> getClass(@NonNull ClassType type) {
     JavaSootClass cachedClass = (JavaSootClass) cache.getClass(type);
     if (cachedClass != null) {
       return Optional.of(cachedClass);
@@ -180,15 +186,30 @@ public class JavaView extends AbstractView {
         .map(e -> (JavaSootClassSource) e.getValue().get());
   }
 
-  @NonNull
-  protected synchronized JavaSootClass buildClassFrom(JavaSootClassSource classSource) {
-
-    ClassType classType = classSource.getClassType();
-    JavaSootClass theClass = (JavaSootClass) cache.getClass(classType);
-    if (theClass == null) {
-      theClass = classSource.buildClass(classSource.getAnalysisInputLocation().getSourceType());
-      cache.putClass(classType, theClass);
-    }
-    return theClass;
+  //  @NonNull
+  //  protected JavaSootClass buildClassFrom(JavaSootClassSource classSource) {
+  //    long enter = System.nanoTime();
+  //    System.out.printf(
+  //        "ENTER %-12s %s%n", Thread.currentThread().getName(), classSource.getClassType());
+  //
+  //    ClassType classType = classSource.getClassType();
+  //    JavaSootClass theClass = (JavaSootClass) cache.getClass(classType);
+  //    if (theClass == null) {
+  //
+  //      theClass = classSource.buildClass(classSource.getAnalysisInputLocation().getSourceType());
+  //      cache.putClass(classType, theClass);
+  //    }
+  //
+  //    System.out.printf(
+  //        "EXIT  %-12s %s  (%d ms)%n",
+  //        Thread.currentThread().getName(), classType, (System.nanoTime() - enter) / 1_000_000);
+  //
+  //    return theClass;
+  //  }
+  protected JavaSootClass buildClassFrom(JavaSootClassSource classSource) {
+    return (JavaSootClass)
+        cache.computeIfAbsent(
+            classSource.getClassType(),
+            t -> classSource.buildClass(classSource.getAnalysisInputLocation().getSourceType()));
   }
 }

@@ -22,6 +22,7 @@ package sootup.core.cache;
  * #L%
  */
 
+import java.util.function.Function;
 import java.util.stream.Stream;
 import org.jspecify.annotations.NonNull;
 import sootup.core.model.SootClass;
@@ -41,4 +42,13 @@ public interface ClassCache {
   boolean hasClass(ClassType classType);
 
   int size();
+
+  default SootClass computeIfAbsent(ClassType classType, Function<ClassType, SootClass> builder) {
+    SootClass c = getClass(classType);
+    if (c == null) {
+      c = builder.apply(classType);
+      putClass(classType, c);
+    }
+    return c;
+  }
 }

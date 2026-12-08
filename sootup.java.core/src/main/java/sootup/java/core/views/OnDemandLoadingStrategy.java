@@ -22,9 +22,9 @@ package sootup.java.core.views;
  * #L%
  */
 
-import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.jspecify.annotations.NonNull;
 import sootup.core.types.ClassType;
 import sootup.java.core.JavaSootClass;
@@ -50,7 +50,7 @@ import sootup.java.core.JavaSootClassSource;
 public class OnDemandLoadingStrategy implements LoadingStrategy {
 
   // TODO: [ms] if all classtypes are generated via IdentifierFactory we can use IdentityHashSet
-  @NonNull protected final Set<ClassType> absentClasses = new HashSet<>();
+  @NonNull protected final Set<ClassType> absentClasses = ConcurrentHashMap.newKeySet();
 
   @Override
   @NonNull

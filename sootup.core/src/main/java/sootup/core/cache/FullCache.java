@@ -22,8 +22,9 @@ package sootup.core.cache;
  * #L%
  */
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import org.jspecify.annotations.NonNull;
 import sootup.core.model.SootClass;
@@ -32,7 +33,7 @@ import sootup.core.types.ClassType;
 /** Cache that stores any class that has been resolved. */
 public class FullCache implements ClassCache {
 
-  protected final Map<ClassType, SootClass> cache = new HashMap<>();
+  protected final Map<ClassType, SootClass> cache = new ConcurrentHashMap<>();
 
   @Override
   public SootClass getClass(ClassType classType) {
@@ -58,5 +59,10 @@ public class FullCache implements ClassCache {
   @Override
   public int size() {
     return cache.size();
+  }
+
+  @Override
+  public SootClass computeIfAbsent(ClassType classType, Function<ClassType, SootClass> builder) {
+    return cache.computeIfAbsent(classType, builder);
   }
 }
