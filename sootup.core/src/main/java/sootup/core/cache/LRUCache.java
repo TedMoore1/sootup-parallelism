@@ -22,7 +22,10 @@ package sootup.core.cache;
  * #L%
  */
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Stream;
 import org.jspecify.annotations.NonNull;
 import sootup.core.model.SootClass;
@@ -31,6 +34,10 @@ import sootup.core.types.ClassType;
 /**
  * Cache that implements a least recently used strategy. If the amount of stored classes exceeds a
  * specified amount, the lest recently used class will be overwritten.
+ *
+ * <p>Thread-safe: every method locks this cache. The backing {@link LinkedHashMap} runs in access
+ * order, so even {@link #getClass} reorders its internal list and is a write. JavaView used to
+ * serialize all access with its own lock; since JavaView no longer does, the cache must.
  */
 public class LRUCache implements ClassCache {
   private final LinkedHashMap<ClassType, SootClass> cache;
@@ -46,28 +53,44 @@ public class LRUCache implements ClassCache {
   }
 
   @Override
-  public SootClass getClass(ClassType classType) {
+  public synchronized SootClass getClass(ClassType classType) {
     return cache.get(classType);
   }
 
+  /** Returns a snapshot, so callers can stream it while other threads use the cache. */
   @NonNull
   @Override
-  public Stream<SootClass> getClasses() {
-    return cache.values().stream();
+  public synchronized Stream<SootClass> getClasses() {
+    return new ArrayList<>(cache.values()).stream();
   }
 
   @Override
-  public void putClass(ClassType classType, SootClass sootClass) {
+  public synchronized void putClass(ClassType classType, SootClass sootClass) {
     cache.putIfAbsent(classType, sootClass);
   }
 
+  /**
+   * Builds and stores the class at most once. The build runs under the lock, so builds through an
+   * LRUCache stay one at a time, as they were before JavaView's lock was removed.
+   */
   @Override
-  public boolean hasClass(ClassType classType) {
+  public synchronized SootClass computeIfAbsent(
+      ClassType classType, Function<ClassType, SootClass> builder) {
+    SootClass c = cache.get(classType);
+    if (c == null) {
+      c = builder.apply(classType);
+      cache.put(classType, c);
+    }
+    return c;
+  }
+
+  @Override
+  public synchronized boolean hasClass(ClassType classType) {
     return cache.containsKey(classType);
   }
 
   @Override
-  public int size() {
+  public synchronized int size() {
     return cache.size();
   }
 }
