@@ -40,6 +40,12 @@ import sootup.java.core.types.JavaClassType;
 /**
  * The JavaModuleView manages the Java classes of the application being analyzed for &gt;=Java9
  *
+ * <p>Thread safety: unlike {@link JavaView}, this view keeps one lock for all class lookups.
+ * Resolving a class here also reads module metadata - {@link #moduleInfoMap} and the module lists
+ * that the module input locations discover lazily - and none of that is safe to share between
+ * threads. {@link JavaView} used to lock {@link #getClass(ClassType)} and {@link #getClasses()};
+ * this class keeps that behavior so module views stay correct, just not parallel.
+ *
  * @author Markus Schmidt
  */
 public class JavaModuleView extends JavaView {
@@ -68,8 +74,24 @@ public class JavaModuleView extends JavaView {
     moduleInfoMap.put(unnamedModuleInfo.getModuleSignature(), unnamedModuleInfo);
   }
 
+  /**
+   * Same lock as JavaView used to hold: resolving a class reads module metadata (see class doc).
+   */
+  @Override
   @NonNull
-  public Optional<JavaModuleInfo> getModuleInfo(ModuleSignature sig) {
+  public synchronized Optional<JavaSootClass> getClass(@NonNull ClassType type) {
+    return super.getClass(type);
+  }
+
+  /** Collected under the lock, so no class is resolved after the lock is released. */
+  @Override
+  @NonNull
+  public synchronized Stream<JavaSootClass> getClasses() {
+    return super.getClasses().collect(Collectors.toList()).stream();
+  }
+
+  @NonNull
+  public synchronized Optional<JavaModuleInfo> getModuleInfo(ModuleSignature sig) {
     JavaModuleInfo moduleInfo = moduleInfoMap.get(sig);
     if (moduleInfo != null) {
       return Optional.of(moduleInfo);
@@ -435,7 +457,7 @@ public class JavaModuleView extends JavaView {
   }
 
   @NonNull
-  public Set<ModuleSignature> getNamedModules() {
+  public synchronized Set<ModuleSignature> getNamedModules() {
     Set<ModuleSignature> modules = new HashSet<>();
     for (ModuleInfoAnalysisInputLocation moduleInputLocation : moduleInfoAnalysisInputLocations) {
       modules.addAll(moduleInputLocation.getModules(this));
