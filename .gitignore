@@ -173,3 +173,5 @@ fabric.properties
 sootup.spark/src/test/java/sootup/spark/test/PointsToAnalysisDemoTest.java
 bench-jars/
 sootup.examples/bench-results.csv
+bench-jars/
+sootup.examples/bench-results.csv
