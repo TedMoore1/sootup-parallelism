@@ -58,6 +58,12 @@ import sootup.core.views.View;
  * <p>Documentation about how to use it is available <a
  * href="https://soot-oss.github.io/SootUp/latest/typehierarchy/">here</a>.
  *
+ * <p><b>Thread safety:</b> every public method locks this object, so one hierarchy can be shared by
+ * threads that build method bodies in parallel. Queries are not read-only here: they fill {@link
+ * #lcaCache} and {@link #subtypeClassesCache}, may rebuild {@link #typeHierarcBacking}, and may add
+ * a newly seen type via {@link #resolveId}. Methods that return a {@link Stream} collect their
+ * results while holding the lock, so the returned stream never reads shared state later.
+ *
  * @author Christian Brüggemann
  */
 public class ViewTypeHierarchy implements MutableTypeHierarchy {
@@ -112,7 +118,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
   }
 
   @Override
-  public long getModificationCount() {
+  public synchronized long getModificationCount() {
     return modificationCount;
   }
 
@@ -122,6 +128,8 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
    * declared as a super type), this attempts to resolve and add it to the hierarchy on demand via
    * the {@link View}. Returns {@code -1} only if the type cannot be resolved at all, e.g. because
    * it is an optional/vendor-provided type that is absent from the classpath.
+   *
+   * <p>Caller must hold this object's lock: this may mutate the hierarchy via {@link #addType}.
    */
   private int resolveId(@NonNull ClassType type) {
     RawAdjacency raw = lazyRaw.get();
@@ -143,6 +151,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
     return resolved == null ? -1 : resolved;
   }
 
+  /** Caller must hold this object's lock (rebuilds the derived encoding if it is dirty). */
   private TypeHierarchyEncoding getTypeHierarcBacking() {
     TypeHierarchyEncoding d = typeHierarcBacking;
     if (d == null) {
@@ -154,7 +163,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
 
   @NonNull
   @Override
-  public Stream<ClassType> implementersOf(@NonNull ClassType interfaceType) {
+  public synchronized Stream<ClassType> implementersOf(@NonNull ClassType interfaceType) {
     int id = resolveId(interfaceType);
     if (id == -1) {
       return Stream.empty();
@@ -167,7 +176,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
 
   @NonNull
   @Override
-  public Stream<ClassType> subclassesOf(@NonNull ClassType classType) {
+  public synchronized Stream<ClassType> subclassesOf(@NonNull ClassType classType) {
     int id = resolveId(classType);
     if (id == -1) {
       return Stream.empty();
@@ -180,7 +189,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
 
   @NonNull
   @Override
-  public Stream<ClassType> subinterfacesOf(@NonNull ClassType interfaceType) {
+  public synchronized Stream<ClassType> subinterfacesOf(@NonNull ClassType interfaceType) {
     int id = resolveId(interfaceType);
     if (id == -1) {
       return Stream.empty();
@@ -195,12 +204,14 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
     int dense = d.denseOfInterfaceId[id];
     return Arrays.stream(d.descendants[dense])
         .filter(x -> x != dense)
-        .mapToObj(x -> raw.classTypeOf.get(d.interfaceIdOfDense[x]));
+        .mapToObj(x -> raw.classTypeOf.get(d.interfaceIdOfDense[x]))
+        .toList()
+        .stream();
   }
 
   @NonNull
   @Override
-  public Stream<ClassType> subtypesOf(@NonNull ClassType type) {
+  public synchronized Stream<ClassType> subtypesOf(@NonNull ClassType type) {
     int id = resolveId(type);
     if (id == -1) {
       return Stream.empty();
@@ -208,12 +219,15 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
 
     RawAdjacency raw = lazyRaw.get();
     TypeHierarchyEncoding d = getTypeHierarcBacking();
-    return raw.isInterface.get(id) ? interfaceSubtypesOf(id, raw, d) : classSubtypesOf(id, raw, d);
+    Stream<ClassType> lazy =
+        raw.isInterface.get(id) ? interfaceSubtypesOf(id, raw, d) : classSubtypesOf(id, raw, d);
+    // collect now, under the lock: the lazy stream reads arrays addType() may replace later
+    return lazy.toList().stream();
   }
 
   @NonNull
   @Override
-  public Stream<? extends SootClass> subtypeClassesOf(@NonNull ClassType type) {
+  public synchronized Stream<? extends SootClass> subtypeClassesOf(@NonNull ClassType type) {
     List<? extends SootClass> cached = subtypeClassesCache.get(type);
     if (cached != null) {
       return cached.stream();
@@ -230,7 +244,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
 
   @NonNull
   @Override
-  public Stream<ClassType> directSubtypesOf(@NonNull ClassType type) {
+  public synchronized Stream<ClassType> directSubtypesOf(@NonNull ClassType type) {
     int id = resolveId(type);
     if (id == -1) {
       return Stream.empty();
@@ -239,13 +253,16 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
     if (raw.isInterface.get(id)) {
       return Stream.concat(
           raw.directSubinterfaces.get(id).stream().mapToObj(raw.classTypeOf::get),
-          raw.directImplementers.get(id).stream().mapToObj(raw.classTypeOf::get));
+          raw.directImplementers.get(id).stream().mapToObj(raw.classTypeOf::get))
+          .toList()
+          .stream();
     }
-    return raw.directSubclasses.get(id).stream().mapToObj(raw.classTypeOf::get);
+    return raw.directSubclasses.get(id).stream().mapToObj(raw.classTypeOf::get).toList().stream();
   }
 
   @Override
-  public Stream<ClassType> directlyImplementedInterfacesOf(@NonNull ClassType classType) {
+  public synchronized Stream<ClassType> directlyImplementedInterfacesOf(
+      @NonNull ClassType classType) {
     int id = resolveId(classType);
     if (id == -1) {
       return Stream.empty();
@@ -254,12 +271,16 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
     if (raw.isInterface.get(id)) {
       throw new IllegalArgumentException(classType + " is not a class.");
     }
-    return raw.directImplementedInterfaces.get(id).stream().mapToObj(raw.classTypeOf::get);
+    return raw.directImplementedInterfaces.get(id).stream()
+        .mapToObj(raw.classTypeOf::get)
+        .toList()
+        .stream();
   }
 
   @NonNull
   @Override
-  public Stream<ClassType> directlyExtendedInterfacesOf(@NonNull ClassType interfaceType) {
+  public synchronized Stream<ClassType> directlyExtendedInterfacesOf(
+      @NonNull ClassType interfaceType) {
     int id = resolveId(interfaceType);
     if (id == -1) {
       return Stream.empty();
@@ -268,11 +289,14 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
     if (!raw.isInterface.get(id)) {
       throw new IllegalArgumentException(interfaceType + " is not an interface.");
     }
-    return raw.directExtendedInterfaces.get(id).stream().mapToObj(raw.classTypeOf::get);
+    return raw.directExtendedInterfaces.get(id).stream()
+        .mapToObj(raw.classTypeOf::get)
+        .toList()
+        .stream();
   }
 
   @Override
-  public boolean contains(ClassType type) {
+  public synchronized boolean contains(ClassType type) {
     return resolveId(type) != -1;
   }
 
@@ -284,7 +308,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
    * compared via bitset intersection.
    */
   @Override
-  public Collection<ClassType> getLowestCommonAncestors(ClassType a, ClassType b) {
+  public synchronized Collection<ClassType> getLowestCommonAncestors(ClassType a, ClassType b) {
     SymmetricKey pair = new SymmetricKey(a, b);
     Set<ClassType> cached = lcaCache.get(pair);
     if (cached != null) {
@@ -380,7 +404,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
 
   @NonNull
   @Override
-  public Stream<ClassType> implementedInterfacesOf(@NonNull ClassType type) {
+  public synchronized Stream<ClassType> implementedInterfacesOf(@NonNull ClassType type) {
     int id = resolveId(type);
     if (id == -1) {
       return Stream.empty();
@@ -418,7 +442,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
 
   @NonNull
   @Override
-  public Optional<ClassType> superClassOf(@NonNull ClassType classType) {
+  public synchronized Optional<ClassType> superClassOf(@NonNull ClassType classType) {
     int id = resolveId(classType);
     if (id == -1) {
       return Optional.empty();
@@ -438,12 +462,12 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
   }
 
   @Override
-  public boolean isInterface(@NonNull ClassType type) {
+  public synchronized boolean isInterface(@NonNull ClassType type) {
     int id = resolveId(type);
     return id != -1 && lazyRaw.get().isInterface.get(id);
   }
 
-  public boolean isClass(@NonNull ClassType type) {
+  public synchronized boolean isClass(@NonNull ClassType type) {
     int id = resolveId(type);
     return id != -1 && !lazyRaw.get().isInterface.get(id);
   }
@@ -453,7 +477,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
    * class-subtype-of-interface chain walk - overrides the linear default in {@link TypeHierarchy}.
    */
   @Override
-  public boolean isClassSubtype(
+  public synchronized boolean isClassSubtype(
       @NonNull ClassType supertypeCt, @NonNull ClassType potentialSubtypeCt) {
     final String jlObject = "java.lang.Object";
     if (supertypeCt.getFullyQualifiedName().equals(jlObject)) {
@@ -505,7 +529,7 @@ public class ViewTypeHierarchy implements MutableTypeHierarchy {
   }
 
   @Override
-  public void addType(@NonNull SootClass sootClass) {
+  public synchronized void addType(@NonNull SootClass sootClass) {
     RawAdjacency raw = lazyRaw.get();
     boolean changed = addSootClassToGraph(sootClass, raw);
     if (!changed) {
