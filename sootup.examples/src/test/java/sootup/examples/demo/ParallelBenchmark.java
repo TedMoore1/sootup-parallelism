@@ -41,9 +41,11 @@ public class ParallelBenchmark {
   private static final String CLASSPATH =
       System.getProperty("bench.cp", "src/test/resources/demo/classes");
 
-    private static final int[] THREAD_COUNTS = {1, 2, 3, 4, 5, 6, 8};
+    private static final int[] THREAD_COUNTS =
+            java.util.Arrays.stream(System.getProperty("bench.threads", "1,2,3,4,5,6,8").split(","))
+                    .map(String::trim).mapToInt(Integer::parseInt).toArray();
     private static final int REPEATS = 5;
-    private static final int WARMUP_RUNS = 2;
+    private static final int WARMUP_RUNS = 10;
     private static final boolean RESOLVE_ALL =
             Boolean.getBoolean("bench.resolveAll");
 
